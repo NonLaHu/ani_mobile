@@ -621,12 +621,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               letterSpacing: -0.5,
                             ),
                           ),
-                          Text(
-                            'Version ${UpdateService.currentAppVersion} (Release)',
-                            style: TextStyle(
-                              color: isDark ? AppTheme.textMuted : AppTheme.lightTextMuted,
-                              fontSize: 12.5,
-                            ),
+                          Consumer(
+                            builder: (context, ref, _) {
+                              final versionAsync = ref.watch(installedAppVersionProvider);
+                              final displayVer = versionAsync.valueOrNull ?? UpdateService.currentAppVersion;
+                              return Text(
+                                'Version $displayVer (Release)',
+                                style: TextStyle(
+                                  color: isDark ? AppTheme.textMuted : AppTheme.lightTextMuted,
+                                  fontSize: 12.5,
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -667,25 +673,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         UpdateController.checkManualUpdate(context, ref);
                       },
                       child: const Text('Check Now', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withOpacity(0.15),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Icon(Icons.bug_report_outlined, color: Colors.amber, size: 22),
-                    ),
-                    title: const Text('Test Update Alert (Mock)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                    subtitle: const Text('Simulate new update popup (for testing)'),
-                    trailing: TextButton(
-                      onPressed: () {
-                        UpdateController.checkManualUpdate(context, ref, forceMock: true);
-                      },
-                      child: const Text('Simulate', style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
                     ),
                   ),
                   const SizedBox(height: 16),

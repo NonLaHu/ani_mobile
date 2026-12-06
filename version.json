@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.3",
+  "latest_version": "1.0.4",
   "min_supported_version": "1.0.0",
-  "release_title": "v1.0.3 - Remote Scraping Rules & Background-Friendly Downloads",
-  "release_notes": "• Remote scraping_logic.json: scraping domains, selectors, regexes, and keys now sync gracefully from GitHub once per day with local caching and a manual Refresh button in Settings (no APK rebuild needed for scraper fixes)\n• Background-friendly Android downloads: native dataSync Foreground Service with CPU WakeLock & WiFi Lock keeps episode and update downloads running after leaving the app or locking the screen\n• Improved download resilience: automatic per-segment retries, resumable interrupted tasks, and Retry button for failed downloads\n• Added CONTRIBUTING.md guide for updating scraping_logic.json via Pull Request",
-  "download_url": "https://github.com/NonLaHu/ani_mobile/releases/tag/v1.0.3",
-  "apk_url": "https://github.com/NonLaHu/ani_mobile/releases/download/v1.0.3/ani_mobile-v1.0.3.apk"
+  "release_title": "v1.0.4 - Verified In-App Updates & Consistent Release Signing",
+  "release_notes": "• Verified in-app updates: versioned per-ABI APK filenames, atomic .tmp downloads, SHA-256 checksum & exact byte-size verification, and automatic cleanup of old cached update APKs\n• Dynamic installed version check: reads the real installed Android versionName via PackageManager\n• Consistent release signing & pre-install signature check: detects signing key changes before install, copies the APK to root Downloads/, and guides users with a 1-tap Uninstall & Reinstall helper\n• Removed the Settings mock update alert toggle",
+  "download_url": "https://github.com/NonLaHu/ani_mobile/releases/tag/v1.0.4",
+  "apk_url": "https://github.com/NonLaHu/ani_mobile/releases/download/v1.0.4/ani_mobile-v1.0.4.apk"
 }

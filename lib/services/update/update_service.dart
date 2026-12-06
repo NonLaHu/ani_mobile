@@ -12,13 +12,28 @@ import 'app_update_download_service.dart';
 /// Service responsible for querying app updates and presenting update alerts.
 class UpdateService {
   final Dio _dio;
-  static const String currentAppVersion = '1.0.3';
+  static const String currentAppVersion = '1.0.4';
   static const String githubRepo = 'NonLaHu/ani_mobile';
   static const String githubReleasesUrl = 'https://github.com/$githubRepo/releases';
   static const String versionJsonUrl =
       'https://raw.githubusercontent.com/$githubRepo/main/version.json';
 
-  UpdateService({Dio? customDio}) : _dio = customDio ?? Dio();
+  final Future<String> Function()? _installedVersionResolver;
+
+  UpdateService({
+    Dio? customDio,
+    Future<String> Function()? installedVersionResolver,
+  })  : _dio = customDio ?? Dio(),
+        _installedVersionResolver = installedVersionResolver;
+
+  /// Resolves the actual installed app version from Android PackageManager,
+  /// falling back to [currentAppVersion] on desktop/test environments.
+  Future<String> getInstalledVersion() async {
+    if (_installedVersionResolver != null) {
+      return _installedVersionResolver();
+    }
+    return AppUpdateDownloadService.getInstalledAppVersion(fallback: currentAppVersion);
+  }
 
   /// Checks for available application updates.
   ///
@@ -26,22 +41,8 @@ class UpdateService {
   /// 1. Fast, uncapped Fastly CDN query to `version.json` in the GitHub repository.
   /// 2. Fallback to GitHub REST Releases API (`api.github.com/repos/.../releases/latest`).
   /// 3. Offline/error fallback (silently reports up-to-date).
-  Future<AppUpdateInfo> checkForUpdates({bool forceMockUpdate = false}) async {
-    if (forceMockUpdate) {
-      return const AppUpdateInfo(
-        currentVersion: currentAppVersion,
-        latestVersion: '1.1.0',
-        hasUpdate: true,
-        releaseTitle: 'v1.1.0 - Media Gestures & External Player',
-        releaseNotes:
-            '• Volume swipe gesture: drag up/down on screen to adjust volume\n'
-            '• External Player support: open streams directly in VLC, MX Player, or MPV\n'
-            '• Real-time startup update notifications\n'
-            '• Subtitle silent toggle & enhanced offline download validation\n'
-            '• General performance improvements and bug fixes',
-        downloadUrl: githubReleasesUrl,
-      );
-    }
+  Future<AppUpdateInfo> checkForUpdates() async {
+    final installedVersion = await getInstalledVersion();
 
     // Step 1: Attempt ultra-fast CDN fetch from version.json in raw GitHub content
     try {
@@ -70,10 +71,10 @@ class UpdateService {
           final downloadUrl = data['download_url'] as String? ??
               data['apk_url'] as String? ??
               githubReleasesUrl;
-          final hasUpdate = _isVersionGreater(latest, currentAppVersion);
+          final hasUpdate = _isVersionGreater(latest, installedVersion);
 
           return AppUpdateInfo(
-            currentVersion: currentAppVersion,
+            currentVersion: installedVersion,
             latestVersion: latest,
             hasUpdate: hasUpdate,
             releaseTitle: title,
@@ -106,10 +107,10 @@ class UpdateService {
         final name = data['name'] as String? ?? 'v$tagName';
         final body = data['body'] as String? ?? 'Bug fixes and performance improvements.';
         final htmlUrl = data['html_url'] as String? ?? githubReleasesUrl;
-        final hasUpdate = _isVersionGreater(tagName, currentAppVersion);
+        final hasUpdate = _isVersionGreater(tagName, installedVersion);
 
         return AppUpdateInfo(
-          currentVersion: currentAppVersion,
+          currentVersion: installedVersion,
           latestVersion: tagName,
           hasUpdate: hasUpdate,
           releaseTitle: name,
@@ -122,9 +123,9 @@ class UpdateService {
     }
 
     // Default behavior when offline or already on latest version
-    return const AppUpdateInfo(
-      currentVersion: currentAppVersion,
-      latestVersion: currentAppVersion,
+    return AppUpdateInfo(
+      currentVersion: installedVersion,
+      latestVersion: installedVersion,
       hasUpdate: false,
       releaseTitle: 'Latest Version',
       releaseNotes: 'Your app is up to date.',

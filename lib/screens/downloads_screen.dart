@@ -706,21 +706,7 @@ class DownloadsScreen extends ConsumerWidget {
           borderRadius: BorderRadius.circular(14),
           child: InkWell(
             borderRadius: BorderRadius.circular(14),
-            onTap: () async {
-              final result = await ref.read(appUpdateDownloadProvider.notifier).installApk();
-              if (result.type != ResultType.done && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      result.message.isNotEmpty
-                          ? 'Notice: ${result.message}. Enable "Install unknown apps" if prompted.'
-                          : 'Please confirm the Android installation prompt.',
-                    ),
-                    duration: const Duration(seconds: 4),
-                  ),
-                );
-              }
-            },
+            onTap: () => _handleInstallUpdate(context, ref, updateState, isDark),
             child: Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -764,7 +750,7 @@ class DownloadsScreen extends ConsumerWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Downloaded: ${updateState.fileName}',
+                              '${updateState.fileName}${updateState.sha256Verified ? " • SHA-256 Verified" : ""}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -801,20 +787,7 @@ class DownloadsScreen extends ConsumerWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
-                        onPressed: () async {
-                          final result = await ref.read(appUpdateDownloadProvider.notifier).installApk();
-                          if (result.type != ResultType.done && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  result.message.isNotEmpty
-                                      ? 'Notice: ${result.message}. Enable "Install unknown apps" if prompted.'
-                                      : 'Launching package installer...',
-                                ),
-                              ),
-                            );
-                          }
-                        },
+                        onPressed: () => _handleInstallUpdate(context, ref, updateState, isDark),
                       ),
                     ],
                   ),
@@ -855,5 +828,253 @@ class DownloadsScreen extends ConsumerWidget {
     }
 
     return const SizedBox.shrink();
+  }
+
+  /// Checks APK integrity & signing certificate natively before invoking Android's Package Installer.
+  /// If signatures match, installs directly in-place; if mismatched, copies APK to root `Downloads/`
+  /// and guides the user through a simple 2-step Uninstall & Reinstall flow.
+  Future<void> _handleInstallUpdate(
+    BuildContext context,
+    WidgetRef ref,
+    AppUpdateDownloadState updateState,
+    bool isDark,
+  ) async {
+    final notifier = ref.read(appUpdateDownloadProvider.notifier);
+    final precheck = await notifier.inspectBeforeInstall();
+
+    if (!context.mounted) return;
+
+    if (!precheck.apkParsed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Downloaded APK appears corrupted. Please dismiss and re-download.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    if (!precheck.signatureMatches) {
+      final copiedPath = await notifier.copyToPublicDownloads();
+      if (!context.mounted) return;
+      await _showSignatureMismatchDialog(
+        context,
+        ref,
+        fileName: updateState.fileName ?? 'ani_mobile-update.apk',
+        version: updateState.version ?? '',
+        copiedPath: copiedPath,
+        isDark: isDark,
+      );
+      return;
+    }
+
+    final result = await notifier.installApk();
+    if (result.type != ResultType.done && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.message.isNotEmpty
+                ? 'Notice: ${result.message}. Enable "Install unknown apps" if prompted.'
+                : 'Please confirm the Android installation prompt.',
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showSignatureMismatchDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    required String fileName,
+    required String version,
+    required String? copiedPath,
+    required bool isDark,
+  }) async {
+    final displayLocation = copiedPath != null && copiedPath.contains('/Download/$fileName')
+        ? 'Files → Downloads → $fileName'
+        : (copiedPath ?? 'Downloads/$fileName');
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: isDark ? AppTheme.darkSurface : AppTheme.lightSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: Colors.amberAccent.withOpacity(0.45), width: 1.2),
+        ),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.amber.withOpacity(0.16),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.verified_user_outlined, color: Colors.amber, size: 22),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Clean Reinstall Needed',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? AppTheme.textPrimary : AppTheme.lightTextPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Update v$version uses a different signing key than your currently installed build, so Android requires uninstalling the old build once. Future updates signed with this key will install directly in 1 tap.',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: isDark ? AppTheme.textSecondary : AppTheme.lightTextSecondary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: isDark ? AppTheme.darkBackground : AppTheme.lightBackground,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.accentCyan.withOpacity(0.35)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Saved ready for easy install:',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: isDark ? AppTheme.accentCyan : AppTheme.primaryPurple,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      displayLocation,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? AppTheme.textPrimary : AppTheme.lightTextPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'How to finish updating:\n'
+                '1. Tap "Uninstall Old Version" below.\n'
+                '2. Open your phone\'s Files → Downloads app and tap "$fileName".',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: isDark ? AppTheme.textPrimary : AppTheme.lightTextPrimary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Note: Your downloaded anime videos in Downloads/ani_mobile are safe and will not be deleted.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: isDark ? AppTheme.textMuted : AppTheme.lightTextMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        actions: [
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                        minimumSize: const Size(0, 36),
+                      ),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text(
+                        'Cancel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: isDark ? AppTheme.textMuted : AppTheme.lightTextMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: isDark ? AppTheme.accentCyan : AppTheme.primaryPurple,
+                        side: BorderSide(
+                          color: (isDark ? AppTheme.accentCyan : AppTheme.primaryPurple).withOpacity(0.6),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                        minimumSize: const Size(0, 36),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await ref.read(appUpdateDownloadProvider.notifier).installApk();
+                      },
+                      child: const Text(
+                        'Try Direct',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                  label: const Text(
+                    'Step 1: Uninstall Old Version',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.amber.shade700,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                    minimumSize: const Size(0, 42),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await ref.read(appUpdateDownloadProvider.notifier).requestUninstall();
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }

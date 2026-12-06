@@ -377,7 +377,7 @@ void main() {
       expect(isJJK4Downloaded, isFalse);
     });
 
-    test('AppUpdateInfo serialization & mock update validation', () async {
+    test('AppUpdateInfo serialization & dynamic installed version check', () async {
       const info = AppUpdateInfo(
         currentVersion: '1.0.0',
         latestVersion: '1.1.0',
@@ -395,11 +395,38 @@ void main() {
       expect(fromJson.hasUpdate, isTrue);
       expect(fromJson.releaseTitle, equals('v1.1.0 Release'));
 
-      final updateService = UpdateService();
-      final mockInfo = await updateService.checkForUpdates(forceMockUpdate: true);
-      expect(mockInfo.hasUpdate, isTrue);
-      expect(mockInfo.latestVersion, equals('1.1.0'));
-      expect(mockInfo.releaseNotes.isNotEmpty, isTrue);
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            return handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'latest_version': '1.0.3', 'release_title': 'v1.0.3'},
+              ),
+            );
+          },
+        ),
+      );
+
+      // When installed version is dynamically 1.0.3, latest 1.0.3 is up to date
+      final upToDateService = UpdateService(
+        customDio: dio,
+        installedVersionResolver: () async => '1.0.3',
+      );
+      final res1 = await upToDateService.checkForUpdates();
+      expect(res1.currentVersion, equals('1.0.3'));
+      expect(res1.hasUpdate, isFalse);
+
+      // When installed version is dynamically 1.0.2, latest 1.0.3 triggers update
+      final olderService = UpdateService(
+        customDio: dio,
+        installedVersionResolver: () async => '1.0.2',
+      );
+      final res2 = await olderService.checkForUpdates();
+      expect(res2.currentVersion, equals('1.0.2'));
+      expect(res2.hasUpdate, isTrue);
     });
 
     test('UpdateService parses version.json payload successfully', () async {
@@ -416,7 +443,7 @@ void main() {
                     'latest_version': '1.2.0',
                     'release_title': 'v1.2.0 - Major Update',
                     'release_notes': '• Added new features',
-                    'apk_url': 'https://github.com/NonLaHu/ani_mobile/releases/download/v1.2.0/app-release.apk',
+                    'apk_url': 'https://github.com/NonLaHu/ani_mobile/releases/download/v1.2.0/ani_mobile-v1.2.0.apk',
                   },
                 ),
               );
@@ -434,26 +461,61 @@ void main() {
       expect(updateInfo.downloadUrl, contains('v1.2.0'));
     });
 
-    test('AppUpdateDownloadService resolves compatible APK binary and download URL', () {
-      final apkName = AppUpdateDownloadService.getCompatibleApkFileName('1.0.3');
-      expect(apkName.endsWith('.apk'), isTrue);
+    test('AppUpdateDownloadService uses versioned filenames, parses SHA256SUMS, and cleans stale APKs', () async {
+      final arm64Name = AppUpdateDownloadService.getCompatibleApkFileName('1.0.4', abiOverride: 'arm64-v8a');
+      expect(arm64Name, equals('ani_mobile-v1.0.4-arm64-v8a.apk'));
 
-      final dlUrl = AppUpdateDownloadService.getDownloadUrl(
+      final candidates = AppUpdateDownloadService.getCandidateDownloadUrls(
         repo: 'NonLaHu/ani_mobile',
-        version: '1.0.3',
-        fileName: apkName,
+        version: '1.0.4',
+        abiOverride: 'arm64-v8a',
       );
-      expect(dlUrl, contains('NonLaHu/ani_mobile/releases/download/v1.0.3/$apkName'));
+      expect(candidates[0].remoteAssetName, equals('ani_mobile-v1.0.4-arm64-v8a.apk'));
+      expect(candidates[1].remoteAssetName, equals('app-arm64-v8a-release.apk'));
+      expect(candidates[2].remoteAssetName, equals('ani_mobile-v1.0.4.apk'));
+
+      const sampleSums =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ani_mobile-v1.0.4-arm64-v8a.apk\n'
+          'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  ani_mobile-v1.0.4.apk\n';
+      final parsedSums = AppUpdateDownloadService.parseSha256Sums(sampleSums);
+      expect(
+        parsedSums['ani_mobile-v1.0.4-arm64-v8a.apk'],
+        equals('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
+      );
+
+      // Verify cleanupOldUpdateApks deletes stale unversioned & older APKs while preserving current
+      final tempDir = Directory.systemTemp.createTempSync('ani_mobile_update_test_');
+      try {
+        final legacyFile = File('${tempDir.path}/app-arm64-v8a-release.apk')..writeAsStringSync('old');
+        final oldVersionFile = File('${tempDir.path}/ani_mobile-v1.0.3-arm64-v8a.apk')..writeAsStringSync('old');
+        final partialFile = File('${tempDir.path}/ani_mobile-v1.0.4-arm64-v8a.apk.tmp')..writeAsStringSync('partial');
+        final currentFile = File('${tempDir.path}/ani_mobile-v1.0.4-arm64-v8a.apk')..writeAsStringSync('valid');
+
+        final service = AppUpdateDownloadService();
+        await service.cleanupOldUpdateApks(
+          keepFileName: 'ani_mobile-v1.0.4-arm64-v8a.apk',
+          overrideDir: tempDir,
+        );
+
+        expect(legacyFile.existsSync(), isFalse);
+        expect(oldVersionFile.existsSync(), isFalse);
+        expect(partialFile.existsSync(), isFalse);
+        expect(currentFile.existsSync(), isTrue);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
 
       const state = AppUpdateDownloadState(
         status: UpdateDownloadStatus.downloading,
         progress: 0.5,
         downloadedBytes: 15 * 1024 * 1024,
         totalBytes: 30 * 1024 * 1024,
-        version: '1.0.3',
-        fileName: 'test.apk',
+        version: '1.0.4',
+        fileName: 'ani_mobile-v1.0.4-arm64-v8a.apk',
+        sha256Verified: true,
       );
       expect(state.isDownloading, isTrue);
+      expect(state.sha256Verified, isTrue);
       expect(state.formattedProgress, equals('50%'));
       expect(state.formattedDownloadedSize, contains('15.0 MB / 30.0 MB'));
     });

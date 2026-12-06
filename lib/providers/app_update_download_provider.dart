@@ -16,19 +16,13 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
   AppUpdateDownloadNotifier(this._service, this._bgService)
       : super(const AppUpdateDownloadState());
 
-  /// Starts in-app downloading of the compatible release APK.
+  /// Starts verified in-app downloading of the compatible versioned release APK.
   Future<void> startDownload({
     required String version,
     String? explicitUrl,
   }) async {
     final cleanVer = version.replaceAll('v', '').trim();
-    final fileName = AppUpdateDownloadService.getCompatibleApkFileName(cleanVer);
-    final downloadUrl = explicitUrl ??
-        AppUpdateDownloadService.getDownloadUrl(
-          repo: UpdateService.githubRepo,
-          version: cleanVer,
-          fileName: fileName,
-        );
+    final initialFileName = AppUpdateDownloadService.getCompatibleApkFileName(cleanVer);
 
     state = state.copyWith(
       status: UpdateDownloadStatus.downloading,
@@ -36,8 +30,9 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
       downloadedBytes: 0,
       totalBytes: 0,
       version: cleanVer,
-      fileName: fileName,
+      fileName: initialFileName,
       errorMessage: null,
+      sha256Verified: false,
     );
 
     await _bgService.registerTask(
@@ -48,12 +43,13 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
     );
 
     try {
-      final savedPath = await _service.downloadApk(
-        downloadUrl: downloadUrl,
-        fileName: fileName,
+      final result = await _service.downloadVerifiedApk(
+        repo: UpdateService.githubRepo,
+        version: cleanVer,
+        explicitUrl: explicitUrl,
         onProgress: (received, total) {
           if (total > 0) {
-            final ratio = received / total;
+            final ratio = (received / total).clamp(0.0, 1.0);
             final pct = (ratio * 100).toInt();
             state = state.copyWith(
               progress: ratio,
@@ -63,7 +59,7 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
             _bgService.updateTask(
               id: _bgTaskId,
               title: 'Downloading ani-mobile v$cleanVer',
-              body: '$fileName • $pct%',
+              body: '$initialFileName • $pct%',
               progress: pct,
             );
           }
@@ -73,7 +69,9 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
       state = state.copyWith(
         status: UpdateDownloadStatus.completed,
         progress: 1.0,
-        apkPath: savedPath,
+        apkPath: result.path,
+        fileName: result.fileName,
+        sha256Verified: result.sha256Verified,
       );
     } catch (e) {
       if (e.toString().contains('Cancelled')) {
@@ -94,6 +92,25 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
     _service.cancelDownload();
     _bgService.unregisterTask(_bgTaskId);
     state = const AppUpdateDownloadState(status: UpdateDownloadStatus.idle);
+  }
+
+  /// Inspects signing certificates before invoking the package installer
+  Future<ApkInstallPrecheck> inspectBeforeInstall() async {
+    if (state.apkPath == null) {
+      return const ApkInstallPrecheck(apkParsed: false, signatureMatches: false);
+    }
+    return _service.inspectApkBeforeInstall(state.apkPath!);
+  }
+
+  /// Copies the downloaded APK to root `Downloads/` for easy 1-tap access after uninstalling
+  Future<String?> copyToPublicDownloads() async {
+    if (state.apkPath == null || state.fileName == null) return null;
+    return _service.copyApkToPublicDownloads(state.apkPath!, state.fileName!);
+  }
+
+  /// Triggers Android's native uninstall confirmation prompt for this app
+  Future<bool> requestUninstall() async {
+    return _service.requestAppUninstall();
   }
 
   /// Launches the system package installer for the downloaded APK

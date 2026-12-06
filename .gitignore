@@ -31,6 +31,9 @@ migrate_working_dir/
 /build/
 refrence/
 **/android/local.properties
+**/android/key.properties
+*.jks
+*.keystore
 
 # Symbol processing related
 app.*.symbols

@@ -1,9 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/update/app_update_download_service.dart';
 import '../services/update/update_service.dart';
 
 final updateServiceProvider = Provider<UpdateService>((ref) {
   return UpdateService();
+});
+
+/// Dynamically resolves the real installed version from Android PackageManager.
+final installedAppVersionProvider = FutureProvider<String>((ref) async {
+  final service = ref.watch(updateServiceProvider);
+  return service.getInstalledVersion();
 });
 
 /// Tracks whether startup realtime update check has already run in the current session.
@@ -17,18 +24,20 @@ class UpdateController {
   /// Only displays a dialog when an update is actually available.
   static Future<void> checkStartupUpdateSilently(
     BuildContext context,
-    WidgetRef ref, {
-    bool forceMock = false,
-  }) async {
+    WidgetRef ref,
+  ) async {
     final alreadyChecked = ref.read(startupUpdateCheckedProvider);
     if (alreadyChecked) return;
     ref.read(startupUpdateCheckedProvider.notifier).state = true;
 
     try {
       final service = ref.read(updateServiceProvider);
-      final info = await service.checkForUpdates(forceMockUpdate: forceMock);
+      final info = await service.checkForUpdates();
       if (info.hasUpdate && context.mounted) {
         await UpdateService.showUpdateDialog(context, info, ref: ref);
+      } else if (!info.hasUpdate) {
+        // Already on the latest version — quietly remove any old cached update APKs
+        AppUpdateDownloadService().cleanupOldUpdateApks();
       }
     } catch (_) {
       // Intentionally silent as per requirement
@@ -38,9 +47,8 @@ class UpdateController {
   /// Checks for updates when explicitly triggered by the user in SettingsScreen.
   static Future<void> checkManualUpdate(
     BuildContext context,
-    WidgetRef ref, {
-    bool forceMock = false,
-  }) async {
+    WidgetRef ref,
+  ) async {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -51,7 +59,7 @@ class UpdateController {
 
     try {
       final service = ref.read(updateServiceProvider);
-      final info = await service.checkForUpdates(forceMockUpdate: forceMock);
+      final info = await service.checkForUpdates();
 
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
