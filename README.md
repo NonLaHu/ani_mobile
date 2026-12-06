@@ -9,6 +9,9 @@ A cross-platform Flutter anime streaming and downloading application.
 
 `ani-mobile` allows anime enthusiasts to search for titles, select episodes, switch between subbed and dubbed audio, and stream high-quality video directly inside the app with custom on-screen player controls, automated fallback recovery, offline downloads, and watch history tracking.
 
+> [!NOTE]
+> **DRM Limitation:** `ani-mobile` does not support DRM-protected streams (such as Widevine, PlayReady, or FairPlay); only unencrypted HLS and direct video streams can be played or downloaded.
+
 ---
 
 ## 📱 Demo
