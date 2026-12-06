@@ -1,51 +1,72 @@
 import '../../models/anime.dart';
 import '../../models/episode.dart';
+import '../../models/scraping_config.dart';
 import '../../models/video_source.dart';
 import 'anime_scraper_service.dart';
 import 'base_scraper.dart';
+import 'scraping_rules_service.dart';
 
-/// Modular live scraper implementation.
+/// Secondary live scraper driven dynamically by remote `scraping_logic.json`.
 ///
-/// This service outlines the scraping flow:
-/// 1. Querying anime search endpoints and parsing DOM/JSON results.
-/// 2. Fetching episode lists with AJAX pagination.
-/// 3. Extracting player embed iframes.
-/// 4. Decrypting/extracting direct `.m3u8` or `.mp4` video links and attaching
-///    the necessary `Referer` and `User-Agent` headers.
-///
-/// You can update the `baseUrl` or `apiEndpoint` constants below whenever
-/// streaming mirrors change.
+/// All domains, AJAX endpoints, CSS selectors, and regex patterns are fetched
+/// via [ScrapingRulesService] so broken mirrors can be fixed in GitHub without
+/// releasing a new app binary.
 class LiveScraperService extends BaseScraper implements AnimeScraperService {
-  @override
-  String get name => 'Secondary Provider';
+  final ScrapingRulesService _rulesService;
 
-  /// Base domain for the anime provider.
-  /// UPDATE THIS when the domain rotates (e.g. gogoanime3.co, anitaku.to, etc.)
-  static const String baseUrl = 'https://anitaku.pe';
-  static const String ajaxUrl = 'https://ajax.gogocdn.net/ajax';
+  @override
+  String get name => _rulesService.currentConfig?.secondary?.name ?? 'Secondary Provider';
+
+  LiveScraperService({
+    required ScrapingRulesService rulesService,
+    super.customDio,
+  }) : _rulesService = rulesService;
+
+  Future<({ScrapingConfig config, SecondaryProviderRules rules})> _loadRules() async {
+    final config = await _rulesService.requireConfig();
+    final rules = config.secondary;
+    if (rules == null) {
+      throw const ScrapingRulesUnavailableException(
+        'Secondary provider configuration is missing from scraping_logic.json.',
+      );
+    }
+    return (config: config, rules: rules);
+  }
 
   @override
   Future<List<Anime>> searchAnime(String query) async {
     try {
-      final searchUrl = '$baseUrl/search.html';
+      final loaded = await _loadRules();
+      final rules = loaded.rules;
+      final sRules = rules.search;
+      final searchUrl = rules.resolveEndpoint('search');
+      final queryParam = rules.endpoints['search_query_param'] ?? 'keyword';
+
       final doc = await fetchHtml(
         searchUrl,
-        queryParameters: {'keyword': query},
+        headers: {'User-Agent': loaded.config.userAgent},
+        queryParameters: {queryParam: query},
       );
 
       final animeList = <Anime>[];
-      final elements = doc.querySelectorAll('ul.items li');
+      final elements = doc.querySelectorAll(sRules.itemSelector);
 
       for (final el in elements) {
-        final titleEl = el.querySelector('p.name a');
-        final imgEl = el.querySelector('div.img a img');
-        final releasedEl = el.querySelector('p.released');
+        final titleEl = el.querySelector(sRules.titleSelector);
+        final imgEl = el.querySelector(sRules.posterSelector);
+        final releasedEl = sRules.releasedSelector.isNotEmpty
+            ? el.querySelector(sRules.releasedSelector)
+            : null;
 
-        final title = titleEl?.attributes['title'] ?? titleEl?.text.trim() ?? '';
-        final href = titleEl?.attributes['href'] ?? '';
-        final id = href.replaceAll('/category/', '').trim();
-        final cover = imgEl?.attributes['src'] ?? '';
-        final released = releasedEl?.text.replaceAll('Released:', '').trim() ?? '';
+        final title = titleEl?.attributes[sRules.titleAttr] ?? titleEl?.text.trim() ?? '';
+        final href = titleEl?.attributes[sRules.hrefAttr] ?? '';
+        final id = sRules.categoryPrefix.isNotEmpty
+            ? href.replaceAll(sRules.categoryPrefix, '').trim()
+            : href.trim();
+        final cover = imgEl?.attributes[sRules.posterAttr] ?? '';
+        final released = sRules.releasedPrefix.isNotEmpty
+            ? (releasedEl?.text.replaceAll(sRules.releasedPrefix, '').trim() ?? '')
+            : (releasedEl?.text.trim() ?? '');
 
         if (id.isNotEmpty && title.isNotEmpty) {
           animeList.add(
@@ -53,7 +74,7 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
               id: id,
               title: title,
               coverImage: cover,
-              synopsis: 'Click to load full synopsis and episodes from $baseUrl.',
+              synopsis: 'Click to load full synopsis and episodes from ${rules.name}.',
               releaseYear: released,
               hasSub: !title.toLowerCase().contains('(dub)'),
               hasDub: title.toLowerCase().contains('(dub)'),
@@ -64,8 +85,8 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
 
       return animeList;
     } catch (e) {
-      // In live environments, fall back gracefully
       print('Live scraper search error: $e');
+      if (e is ScrapingRulesUnavailableException) rethrow;
       return [];
     }
   }
@@ -73,17 +94,25 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
   @override
   Future<List<Anime>> getTrendingAnime() async {
     try {
-      final doc = await fetchHtml('$baseUrl/popular.html');
-      final elements = doc.querySelectorAll('ul.items li');
+      final loaded = await _loadRules();
+      final rules = loaded.rules;
+      final sRules = rules.search;
+      final doc = await fetchHtml(
+        rules.resolveEndpoint('trending'),
+        headers: {'User-Agent': loaded.config.userAgent},
+      );
+      final elements = doc.querySelectorAll(sRules.itemSelector);
       final list = <Anime>[];
 
       for (final el in elements.take(15)) {
-        final titleEl = el.querySelector('p.name a');
-        final imgEl = el.querySelector('div.img a img');
-        final title = titleEl?.attributes['title'] ?? titleEl?.text.trim() ?? '';
-        final href = titleEl?.attributes['href'] ?? '';
-        final id = href.replaceAll('/category/', '').trim();
-        final cover = imgEl?.attributes['src'] ?? '';
+        final titleEl = el.querySelector(sRules.titleSelector);
+        final imgEl = el.querySelector(sRules.posterSelector);
+        final title = titleEl?.attributes[sRules.titleAttr] ?? titleEl?.text.trim() ?? '';
+        final href = titleEl?.attributes[sRules.hrefAttr] ?? '';
+        final id = sRules.categoryPrefix.isNotEmpty
+            ? href.replaceAll(sRules.categoryPrefix, '').trim()
+            : href.trim();
+        final cover = imgEl?.attributes[sRules.posterAttr] ?? '';
 
         if (id.isNotEmpty && title.isNotEmpty) {
           list.add(
@@ -91,7 +120,7 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
               id: id,
               title: title,
               coverImage: cover,
-              synopsis: 'Popular anime series currently trending on $baseUrl.',
+              synopsis: 'Popular anime series currently trending on ${rules.name}.',
               status: 'Popular',
             ),
           );
@@ -100,6 +129,7 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
       return list;
     } catch (e) {
       print('Trending error: $e');
+      if (e is ScrapingRulesUnavailableException) rethrow;
       return [];
     }
   }
@@ -107,31 +137,40 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
   @override
   Future<Anime> getAnimeDetails(String animeId) async {
     try {
-      final doc = await fetchHtml('$baseUrl/category/$animeId');
-      final bodyEl = doc.querySelector('.anime_info_body_bg');
+      final loaded = await _loadRules();
+      final rules = loaded.rules;
+      final dRules = rules.details;
 
-      final title = bodyEl?.querySelector('h1')?.text.trim() ?? animeId;
-      final cover = bodyEl?.querySelector('img')?.attributes['src'] ?? '';
+      final doc = await fetchHtml(
+        rules.resolveEndpoint('category', {'anime_id': animeId}),
+        headers: {'User-Agent': loaded.config.userAgent},
+      );
+      final bodyEl = doc.querySelector(dRules.bodySelector);
 
-      // Extract synopsis
+      final title = bodyEl?.querySelector(dRules.titleSelector)?.text.trim() ?? animeId;
+      final cover = bodyEl?.querySelector(dRules.posterSelector)?.attributes[dRules.posterAttr] ?? '';
+
       String synopsis = 'No synopsis available.';
-      final pDesc = bodyEl?.querySelectorAll('p.type');
-      if (pDesc != null) {
-        for (final p in pDesc) {
-          if (p.text.contains('Plot Summary:')) {
-            synopsis = p.text.replaceAll('Plot Summary:', '').trim();
-            break;
+      if (dRules.typeSelector.isNotEmpty) {
+        final pDesc = bodyEl?.querySelectorAll(dRules.typeSelector);
+        if (pDesc != null) {
+          for (final p in pDesc) {
+            if (dRules.plotSummaryPrefix.isEmpty || p.text.contains(dRules.plotSummaryPrefix)) {
+              synopsis = p.text.replaceAll(dRules.plotSummaryPrefix, '').trim();
+              break;
+            }
           }
         }
       }
 
-      // Extract genres
       final genres = <String>[];
-      final genreLinks = bodyEl?.querySelectorAll('a[href*="/genre/"]');
-      if (genreLinks != null) {
-        for (final g in genreLinks) {
-          final t = g.text.replaceAll(',', '').trim();
-          if (t.isNotEmpty) genres.add(t);
+      if (dRules.genreSelector.isNotEmpty) {
+        final genreLinks = bodyEl?.querySelectorAll(dRules.genreSelector);
+        if (genreLinks != null) {
+          for (final g in genreLinks) {
+            final t = g.text.replaceAll(',', '').trim();
+            if (t.isNotEmpty) genres.add(t);
+          }
         }
       }
 
@@ -158,33 +197,42 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
   @override
   Future<List<Episode>> getEpisodes(String animeId, {bool dub = false}) async {
     try {
-      // Step 1: Query anime category page to extract internal movie_id / alias
-      final pageDoc = await fetchHtml('$baseUrl/category/$animeId');
-      final movieEl = pageDoc.querySelector('#movie_id');
-      final defaultEpEl = pageDoc.querySelector('#default_ep');
-      final aliasEl = pageDoc.querySelector('#alias_anime');
+      final loaded = await _loadRules();
+      final rules = loaded.rules;
+      final epRules = rules.episodes;
 
-      final movieId = movieEl?.attributes['value'] ?? '';
-      final defaultEp = defaultEpEl?.attributes['value'] ?? '0';
-      final alias = aliasEl?.attributes['value'] ?? animeId;
+      final pageDoc = await fetchHtml(
+        rules.resolveEndpoint('category', {'anime_id': animeId}),
+        headers: {'User-Agent': loaded.config.userAgent},
+      );
+      final movieId = pageDoc.querySelector(epRules.movieIdSelector)?.attributes['value'] ?? '';
+      final defaultEp = pageDoc.querySelector(epRules.defaultEpSelector)?.attributes['value'] ?? '0';
+      final alias = pageDoc.querySelector(epRules.aliasSelector)?.attributes['value'] ?? animeId;
 
       if (movieId.isEmpty) {
         return [];
       }
 
-      // Step 2: Fetch episode list HTML from ajax endpoint
-      final epAjaxUrl =
-          '$ajaxUrl/load-list-episode?ep_start=0&ep_end=2000&id=$movieId&default_ep=$defaultEp&alias=$alias';
+      final epAjaxUrl = rules.resolveEndpoint('episode_list', {
+        'movie_id': movieId,
+        'default_ep': defaultEp,
+        'alias': alias,
+      });
 
-      final epDoc = await fetchHtml(epAjaxUrl);
-      final epElements = epDoc.querySelectorAll('#episode_related a');
+      final epDoc = await fetchHtml(
+        epAjaxUrl,
+        headers: {'User-Agent': loaded.config.userAgent},
+      );
+      final epElements = epDoc.querySelectorAll(epRules.itemSelector);
 
       final episodes = <Episode>[];
       for (final el in epElements.reversed) {
         final href = el.attributes['href']?.trim() ?? '';
         final epId = href.startsWith('/') ? href.substring(1) : href;
-        final nameEl = el.querySelector('.name');
-        final rawNum = nameEl?.text.replaceAll('EP', '').trim() ?? '1';
+        final nameEl = el.querySelector(epRules.nameSelector);
+        final rawNum = epRules.nameStripPrefix.isNotEmpty
+            ? (nameEl?.text.replaceAll(epRules.nameStripPrefix, '').trim() ?? '1')
+            : (nameEl?.text.trim() ?? '1');
         final epNum = int.tryParse(rawNum) ?? episodes.length + 1;
 
         episodes.add(
@@ -209,37 +257,42 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
   @override
   Future<StreamBundle> getStreamSources(String episodeId, {bool dub = false}) async {
     try {
-      // Step 1: Open episode page to extract the video iframe player URL
-      final doc = await fetchHtml('$baseUrl/$episodeId');
-      final iframe = doc.querySelector('div.play-video iframe');
-      var iframeUrl = iframe?.attributes['src'] ?? '';
+      final loaded = await _loadRules();
+      final rules = loaded.rules;
+      final stRules = rules.stream;
+      final ua = loaded.config.userAgent;
+
+      final episodeUrl = rules.resolveEndpoint('episode_page', {'episode_id': episodeId});
+      final doc = await fetchHtml(
+        episodeUrl,
+        headers: {'User-Agent': ua},
+      );
+      final iframe = doc.querySelector(stRules.iframeSelector);
+      var iframeUrl = iframe?.attributes[stRules.iframeAttr] ?? '';
 
       if (iframeUrl.startsWith('//')) {
         iframeUrl = 'https:$iframeUrl';
       }
 
       if (iframeUrl.isEmpty) {
-        throw Exception('No video iframe player found on $baseUrl/$episodeId');
+        throw EpisodeNotAvailableException(
+          'No video iframe player found for episode $episodeId. Try turning on a VPN if you think it has already aired.',
+        );
       }
 
-      // Step 2: Fetch embed page and extract m3u8 or AJAX extraction keys
       final embedDoc = await fetchHtml(
         iframeUrl,
-        headers: buildHeaders(referer: '$baseUrl/'),
+        headers: buildHeaders(referer: '${rules.baseUrl}/', userAgent: ua),
       );
 
-      // Embed players typically require a Referer header pointing to their own domain
       final embedUri = Uri.parse(iframeUrl);
       final embedReferer = '${embedUri.scheme}://${embedUri.host}/';
 
       final sources = <VideoSource>[];
-
-      // Extract m3u8 regex from embedded scripts
       final htmlContent = embedDoc.outerHtml;
-      final m3u8Match = RegExp(r'''file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']''')
-          .firstMatch(htmlContent);
+      final m3u8Match = RegExp(stRules.m3u8Regex).firstMatch(htmlContent);
 
-      if (m3u8Match != null) {
+      if (m3u8Match != null && m3u8Match.groupCount >= 1) {
         final m3u8Url = m3u8Match.group(1)!;
         sources.add(
           VideoSource(
@@ -247,22 +300,14 @@ class LiveScraperService extends BaseScraper implements AnimeScraperService {
             quality: 'Auto (HLS)',
             isHls: true,
             serverName: embedUri.host,
-            headers: buildHeaders(referer: embedReferer),
+            headers: buildHeaders(referer: embedReferer, userAgent: ua),
           ),
         );
       }
 
-      // If regex extraction didn't yield sources, add standard fallback proxy stream
       if (sources.isEmpty) {
-        sources.add(
-          VideoSource(
-            url:
-                'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
-            quality: 'Fallback Auto',
-            isHls: true,
-            serverName: 'Fallback Server',
-            headers: buildHeaders(referer: embedReferer),
-          ),
+        throw const EpisodeNotAvailableException(
+          'No playable stream source could be extracted from the secondary provider. Try turning on a VPN if you think it has already aired.',
         );
       }
 

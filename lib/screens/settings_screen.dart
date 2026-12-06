@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/download_provider.dart';
 import '../providers/playback_settings_provider.dart';
 import '../providers/scraper_provider.dart';
+import '../providers/scraping_rules_provider.dart';
+import '../providers/search_provider.dart';
 import '../providers/theme_provider.dart';
 import '../providers/update_provider.dart';
 import '../services/scraper/scraper_factory.dart';
@@ -502,6 +504,78 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'Backup provider (coming in future update).',
                       style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withOpacity(0.3)),
                     ),
+                  ),
+                  const Divider(height: 20),
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final rulesState = ref.watch(scrapingRulesProvider);
+                      final versionText = rulesState.config?.rulesVersion ?? 'Not synced yet';
+                      final syncText = rulesState.lastSyncedAt != null
+                          ? 'Synced ${rulesState.lastSyncedAt!.toLocal().toString().substring(0, 16)}'
+                          : 'Auto-syncs daily from GitHub';
+
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accentCyan.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.cloud_sync_rounded, color: AppTheme.accentCyan, size: 22),
+                        ),
+                        title: const Text(
+                          'Remote Scraping Rules',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          'Rules: $versionText • $syncText',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isDark ? AppTheme.textMuted : AppTheme.lightTextMuted,
+                          ),
+                        ),
+                        trailing: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: AppTheme.accentCyan),
+                            foregroundColor: AppTheme.accentCyan,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          ),
+                          onPressed: rulesState.isSyncing
+                              ? null
+                              : () async {
+                                  final res = await ref.read(scrapingRulesProvider.notifier).forceRefresh();
+                                  if (res.updatedFromRemote) {
+                                    ref.invalidate(trendingAnimeProvider);
+                                    ref.invalidate(searchResultsProvider);
+                                  }
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          res.updatedFromRemote
+                                              ? 'Updated scraping rules (${res.config?.rulesVersion ?? 'latest'}) from GitHub.'
+                                              : (res.usedCache
+                                                  ? 'Could not reach GitHub; kept cached scraping rules.'
+                                                  : 'Failed to fetch scraping_logic.json. Check internet connection.'),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                          child: rulesState.isSyncing
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Text(
+                                  'Refresh',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                ),
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),

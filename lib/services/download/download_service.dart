@@ -56,10 +56,21 @@ class DownloadService {
       : _dio = customDio ??
             Dio(
               BaseOptions(
-                connectTimeout: const Duration(seconds: 15),
+                connectTimeout: const Duration(seconds: 25),
                 receiveTimeout: const Duration(minutes: 5),
               ),
             );
+
+  /// Derives a safe Referer header from [source] without hardcoding any scraper domain.
+  String _resolveReferer(VideoSource source) {
+    final explicit = source.headers['Referer'];
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final uri = Uri.tryParse(source.url);
+    if (uri != null && uri.hasScheme && uri.host.isNotEmpty) {
+      return '${uri.scheme}://${uri.host}/';
+    }
+    return '';
+  }
 
   /// Requests runtime storage and notification permissions on mobile only when download is initiated
   Future<bool> requestDownloadPermission() async {
@@ -239,11 +250,14 @@ class DownloadService {
       try {
         final subFilename = '${sanitizeFilename(anime.title)}_EP${episode.number}_${episode.isDub ? "DUB" : "SUB"}.vtt';
         final subFile = File('${animeFolder.path}/$subFilename');
-        final referer = source.headers['Referer'] ?? 'https://zokoanime.video/';
+        final referer = _resolveReferer(source);
         await _dio.download(
           subtitleUrl,
           subFile.path,
-          options: Options(headers: {'Referer': referer, ...source.headers}),
+          options: Options(headers: {
+            if (referer.isNotEmpty) 'Referer': referer,
+            ...source.headers,
+          }),
         );
       } catch (e) {
         print('Subtitle download ignored: $e');
@@ -287,7 +301,7 @@ class DownloadService {
     required File targetFile,
     required DownloadProgressCallback onProgress,
   }) async {
-    final referer = source.headers['Referer'] ?? 'https://zokoanime.video/';
+    final referer = _resolveReferer(source);
     final userAgent = source.headers['User-Agent'] ??
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -418,9 +432,9 @@ class DownloadService {
     }
 
     try {
-      final referer = source.headers['Referer'] ?? 'https://zokoanime.video/';
-      final reqHeaders = {
-        'Referer': referer,
+      final referer = _resolveReferer(source);
+      final reqHeaders = <String, String>{
+        if (referer.isNotEmpty) 'Referer': referer,
         'User-Agent': source.headers['User-Agent'] ??
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       };
@@ -493,16 +507,36 @@ class DownloadService {
             if (cancelToken.isCancelled) break;
 
             final segUrl = segments[i];
-            final resp = await _dio.get<List<int>>(
-              segUrl,
-              options: Options(
-                headers: reqHeaders,
-                responseType: ResponseType.bytes,
-              ),
-              cancelToken: cancelToken,
-            );
+            Response<List<int>>? resp;
+            Object? lastSegError;
 
-            final bytes = resp.data;
+            // Automatic retry with backoff so brief background network transitions don't drop downloads
+            for (var attempt = 1; attempt <= 3; attempt++) {
+              if (cancelToken.isCancelled) break;
+              try {
+                resp = await _dio.get<List<int>>(
+                  segUrl,
+                  options: Options(
+                    headers: reqHeaders,
+                    responseType: ResponseType.bytes,
+                  ),
+                  cancelToken: cancelToken,
+                );
+                lastSegError = null;
+                break;
+              } catch (segErr) {
+                lastSegError = segErr;
+                if (cancelToken.isCancelled || _pausedTasks.contains(taskId) || attempt == 3) {
+                  rethrow;
+                }
+                await Future<void>.delayed(Duration(seconds: attempt * 2));
+              }
+            }
+
+            if (cancelToken.isCancelled) break;
+            if (lastSegError != null) throw lastSegError;
+
+            final bytes = resp?.data;
             if (bytes != null && bytes.isNotEmpty) {
               sink.writeFromSync(bytes);
               downloadedBytes += bytes.length;

@@ -6,10 +6,11 @@ import '../models/video_source.dart';
 import '../services/download/download_service.dart';
 import '../services/scraper/anime_scraper_service.dart';
 import '../services/scraper/live_scraper_service.dart';
+import '../services/scraper/scraping_rules_service.dart';
 import 'anime_details_provider.dart';
 import 'download_provider.dart';
-import 'playback_settings_provider.dart';
 import 'scraper_provider.dart';
+import 'scraping_rules_provider.dart';
 import 'watch_history_provider.dart';
 
 /// Immutable state holding active player status, sources, and playback metrics
@@ -235,12 +236,14 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
       try {
         bundle = await scraper.getStreamSources(episode.id, dub: episode.isDub);
       } catch (err) {
-        if (err is EpisodeNotAvailableException) {
+        if (err is EpisodeNotAvailableException || err is ScrapingRulesUnavailableException) {
           rethrow;
         }
         if (scraper is! LiveScraperService) {
           print('Primary scraper stream failed ($err). Falling back to LiveScraperService...');
-          final fallbackScraper = LiveScraperService();
+          final fallbackScraper = LiveScraperService(
+            rulesService: ref.read(scrapingRulesServiceProvider),
+          );
           bundle = await fallbackScraper.getStreamSources(episode.id, dub: episode.isDub);
         } else {
           rethrow;

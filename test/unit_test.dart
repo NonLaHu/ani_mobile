@@ -1,20 +1,26 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ani_mobile/models/anime.dart';
 import 'package:ani_mobile/models/app_update_info.dart';
 import 'package:ani_mobile/models/download_task.dart';
 import 'package:ani_mobile/models/episode.dart';
 import 'package:ani_mobile/models/favorite_item.dart';
+import 'package:ani_mobile/models/scraping_config.dart';
 import 'package:ani_mobile/models/video_source.dart';
 import 'package:ani_mobile/models/watch_history.dart';
 import 'package:ani_mobile/providers/download_provider.dart';
 import 'package:ani_mobile/providers/playback_settings_provider.dart';
 import 'package:ani_mobile/providers/player_provider.dart';
+import 'package:ani_mobile/services/download/background_download_service.dart';
 import 'package:ani_mobile/services/download/download_service.dart';
 import 'package:ani_mobile/services/scraper/anime_scraper_service.dart';
 import 'package:ani_mobile/services/scraper/demo_scraper_service.dart';
+import 'package:ani_mobile/services/scraper/hianime_scraper_service.dart';
+import 'package:ani_mobile/services/scraper/scraping_rules_service.dart';
 import 'package:ani_mobile/services/update/app_update_download_service.dart';
 import 'package:ani_mobile/services/update/update_service.dart';
 
@@ -429,22 +435,22 @@ void main() {
     });
 
     test('AppUpdateDownloadService resolves compatible APK binary and download URL', () {
-      final apkName = AppUpdateDownloadService.getCompatibleApkFileName('1.0.2');
+      final apkName = AppUpdateDownloadService.getCompatibleApkFileName('1.0.3');
       expect(apkName.endsWith('.apk'), isTrue);
 
       final dlUrl = AppUpdateDownloadService.getDownloadUrl(
         repo: 'NonLaHu/ani_mobile',
-        version: '1.0.2',
+        version: '1.0.3',
         fileName: apkName,
       );
-      expect(dlUrl, contains('NonLaHu/ani_mobile/releases/download/v1.0.2/$apkName'));
+      expect(dlUrl, contains('NonLaHu/ani_mobile/releases/download/v1.0.3/$apkName'));
 
       const state = AppUpdateDownloadState(
         status: UpdateDownloadStatus.downloading,
         progress: 0.5,
         downloadedBytes: 15 * 1024 * 1024,
         totalBytes: 30 * 1024 * 1024,
-        version: '1.0.2',
+        version: '1.0.3',
         fileName: 'test.apk',
       );
       expect(state.isDownloading, isTrue);
@@ -519,6 +525,125 @@ void main() {
       // Even if old player position event arrives during load, it is rejected
       notifier.updatePlaybackMetrics(position: const Duration(minutes: 24));
       expect(container.read(playerProvider).position, equals(Duration.zero));
+    });
+  });
+
+  group('Remote Scraping Rules & Background Downloads', () {
+    test('Repository scraping_logic.json parses cleanly into ScrapingConfig', () {
+      final rawFile = File('scraping_logic.json');
+      expect(rawFile.existsSync(), isTrue);
+
+      final decoded = jsonDecode(rawFile.readAsStringSync()) as Map<String, dynamic>;
+      final config = ScrapingConfig.fromJson(decoded);
+
+      expect(config.schemaVersion, equals(1));
+      expect(config.userAgent, isNotEmpty);
+      expect(config.primary, isNotNull);
+      expect(config.secondary, isNotNull);
+
+      final searchUrl = config.primary!.resolveEndpoint('search', {'query': 'naruto'});
+      expect(searchUrl, contains('/search?keyword=naruto'));
+      expect(config.primary!.stream.xorKey, isNotEmpty);
+
+      // Verify XOR deobfuscator round-trips using the key from scraping_logic.json
+      final key = config.primary!.stream.xorKey;
+      const sampleJson = '{"src":"https://cdn.example/master.m3u8"}';
+      final keyBytes = utf8.encode(key);
+      final plainBytes = utf8.encode(sampleJson);
+      final encodedBlob = base64Encode(
+        List<int>.generate(plainBytes.length, (i) => plainBytes[i] ^ keyBytes[i % keyBytes.length]),
+      );
+      expect(HiAnimeScraperService.deobfuscateBlob(encodedBlob, xorKey: key), equals(sampleJson));
+    });
+
+    test('ScrapingRulesService syncs daily, caches locally, and degrades gracefully offline', () async {
+      SharedPreferences.setMockInitialValues({});
+
+      final validPayload = File('scraping_logic.json').readAsStringSync();
+      var fetchCount = 0;
+      var failRemote = false;
+      var fakeNow = DateTime(2026, 12, 6, 10, 0);
+
+      final mockDio = Dio();
+      mockDio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            fetchCount++;
+            if (failRemote) {
+              return handler.reject(
+                DioException(requestOptions: options, message: 'Simulated offline'),
+              );
+            }
+            return handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: validPayload,
+              ),
+            );
+          },
+        ),
+      );
+
+      final service = ScrapingRulesService(
+        customDio: mockDio,
+        customUrls: const ['https://example.invalid/scraping_logic.json'],
+        clock: () => fakeNow,
+      );
+
+      // 1. Initial sync fetches from remote and caches
+      final first = await service.syncRules();
+      expect(first.hasConfig, isTrue);
+      expect(first.updatedFromRemote, isTrue);
+      expect(fetchCount, equals(1));
+
+      // 2. Syncing again within 24 hours uses local cache without hitting network
+      fakeNow = fakeNow.add(const Duration(hours: 6));
+      final withinDay = await service.syncRules();
+      expect(withinDay.hasConfig, isTrue);
+      expect(withinDay.updatedFromRemote, isFalse);
+      expect(withinDay.usedCache, isTrue);
+      expect(fetchCount, equals(1));
+
+      // 3. After 24 hours, syncs from remote again; if offline, gracefully preserves cache
+      fakeNow = fakeNow.add(const Duration(hours: 20));
+      failRemote = true;
+      final offlineNextDay = await service.syncRules();
+      expect(offlineNextDay.hasConfig, isTrue);
+      expect(offlineNextDay.updatedFromRemote, isFalse);
+      expect(offlineNextDay.usedCache, isTrue);
+      expect(fetchCount, equals(2));
+
+      // 4. When back online, refreshes cleanly
+      failRemote = false;
+      final onlineNextDay = await service.syncRules();
+      expect(onlineNextDay.hasConfig, isTrue);
+      expect(onlineNextDay.updatedFromRemote, isTrue);
+      expect(fetchCount, equals(3));
+    });
+
+    test('BackgroundDownloadService tracks active tasks cleanly without throwing on host', () async {
+      final bg = BackgroundDownloadService();
+      await bg.registerTask(
+        id: 'test_ep_1',
+        title: 'Downloading Test Anime',
+        body: 'Episode 1 - 0%',
+        progress: 0,
+      );
+      expect(bg.activeTaskCount, equals(1));
+      expect(bg.isServiceRunning, isTrue);
+
+      await bg.updateTask(
+        id: 'test_ep_1',
+        title: 'Downloading Test Anime',
+        body: 'Episode 1 - 50%',
+        progress: 50,
+      );
+      expect(bg.activeTaskCount, equals(1));
+
+      await bg.unregisterTask('test_ep_1');
+      expect(bg.activeTaskCount, equals(0));
+      expect(bg.isServiceRunning, isFalse);
     });
   });
 }

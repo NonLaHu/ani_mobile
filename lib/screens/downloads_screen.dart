@@ -123,7 +123,11 @@ class DownloadsScreen extends ConsumerWidget {
     final downloadState = ref.watch(downloadProvider);
     final updateState = ref.watch(appUpdateDownloadProvider);
     final inProgressTasks = downloadState.tasks.values
-        .where((t) => t.isDownloading || t.isPaused || t.status == DownloadStatus.queued)
+        .where((t) =>
+            t.isDownloading ||
+            t.isPaused ||
+            t.isFailed ||
+            t.status == DownloadStatus.queued)
         .toList();
 
     return Scaffold(
@@ -186,6 +190,7 @@ class DownloadsScreen extends ConsumerWidget {
                     final task = inProgressTasks[index];
                     final isPaused = task.isPaused;
                     final isDling = task.isDownloading;
+                    final isFailed = task.isFailed;
 
                     return Container(
                       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -194,9 +199,11 @@ class DownloadsScreen extends ConsumerWidget {
                         color: isDark ? AppTheme.darkSurfaceVariant : AppTheme.lightSurface,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: isPaused
-                              ? (isDark ? Colors.amberAccent.withOpacity(0.4) : Colors.amber.shade700)
-                              : (isDark ? AppTheme.accentCyan.withOpacity(0.3) : AppTheme.primaryPurple.withOpacity(0.3)),
+                          color: isFailed
+                              ? Colors.redAccent.withOpacity(0.5)
+                              : isPaused
+                                  ? (isDark ? Colors.amberAccent.withOpacity(0.4) : Colors.amber.shade700)
+                                  : (isDark ? AppTheme.accentCyan.withOpacity(0.3) : AppTheme.primaryPurple.withOpacity(0.3)),
                           width: 1.0,
                         ),
                         boxShadow: [
@@ -230,21 +237,35 @@ class DownloadsScreen extends ConsumerWidget {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color: isPaused
-                                      ? Colors.amber.withOpacity(0.15)
-                                      : (isDark ? AppTheme.accentCyan.withOpacity(0.15) : AppTheme.primaryPurple.withOpacity(0.1)),
+                                  color: isFailed
+                                      ? Colors.redAccent.withOpacity(0.15)
+                                      : isPaused
+                                          ? Colors.amber.withOpacity(0.15)
+                                          : (isDark ? AppTheme.accentCyan.withOpacity(0.15) : AppTheme.primaryPurple.withOpacity(0.1)),
                                   borderRadius: BorderRadius.circular(6),
                                   border: Border.all(
-                                    color: isPaused ? Colors.amberAccent : (isDark ? AppTheme.accentCyan : AppTheme.primaryPurple),
+                                    color: isFailed
+                                        ? Colors.redAccent
+                                        : isPaused
+                                            ? Colors.amberAccent
+                                            : (isDark ? AppTheme.accentCyan : AppTheme.primaryPurple),
                                     width: 1,
                                   ),
                                 ),
                                 child: Text(
-                                  isPaused ? 'PAUSED' : (isDling ? 'DOWNLOADING' : 'QUEUED'),
+                                  isFailed
+                                      ? 'FAILED'
+                                      : isPaused
+                                          ? 'PAUSED'
+                                          : (isDling ? 'DOWNLOADING' : 'QUEUED'),
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.bold,
-                                    color: isPaused ? Colors.amberAccent : (isDark ? AppTheme.accentCyan : AppTheme.primaryPurple),
+                                    color: isFailed
+                                        ? Colors.redAccent
+                                        : isPaused
+                                            ? Colors.amberAccent
+                                            : (isDark ? AppTheme.accentCyan : AppTheme.primaryPurple),
                                   ),
                                 ),
                               ),
@@ -308,10 +329,13 @@ class DownloadsScreen extends ConsumerWidget {
                                     ref.read(downloadProvider.notifier).pauseDownload(task.episode.id);
                                   },
                                 )
-                              else if (isPaused)
+                              else if (isPaused || isFailed)
                                 OutlinedButton.icon(
-                                  icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                                  label: const Text('Resume', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  icon: Icon(isFailed ? Icons.refresh_rounded : Icons.play_arrow_rounded, size: 16),
+                                  label: Text(
+                                    isFailed ? 'Retry' : 'Resume',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                  ),
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: isDark ? Colors.greenAccent : Colors.green.shade700,
                                     side: BorderSide(

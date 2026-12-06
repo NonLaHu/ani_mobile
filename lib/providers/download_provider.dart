@@ -6,6 +6,7 @@ import '../models/anime.dart';
 import '../models/download_task.dart';
 import '../models/episode.dart';
 import '../models/video_source.dart';
+import '../services/download/background_download_service.dart';
 import '../services/download/download_service.dart';
 import '../services/notification/notification_service.dart';
 import 'scraper_provider.dart';
@@ -16,6 +17,10 @@ final downloadServiceProvider = Provider<DownloadService>((ref) {
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   return NotificationService();
+});
+
+final backgroundDownloadServiceProvider = Provider<BackgroundDownloadService>((ref) {
+  return BackgroundDownloadService();
 });
 
 /// Combined state holding both live active download tasks and physical files detected on disk
@@ -168,6 +173,9 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
           final task = DownloadTask.fromJson(entry.value as Map<String, dynamic>);
           if (task.isCompleted && task.filePath != null && File(task.filePath!).existsSync()) {
             map[entry.key] = task;
+          } else if (task.isPaused || task.isDownloading) {
+            // Restore interrupted or paused downloads as resumable paused tasks
+            map[entry.key] = task.copyWith(status: DownloadStatus.paused);
           }
         }
         state = state.copyWith(tasks: map);
@@ -180,13 +188,14 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
   Future<void> _persistToStorage() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final completedMap = <String, dynamic>{};
+      final savedMap = <String, dynamic>{};
       for (final entry in state.tasks.entries) {
-        if (entry.value.isCompleted) {
-          completedMap[entry.key] = entry.value.toJson();
+        final task = entry.value;
+        if (task.isCompleted || task.isPaused || task.isDownloading) {
+          savedMap[entry.key] = task.toJson();
         }
       }
-      await prefs.setString(_storageKey, jsonEncode(completedMap));
+      await prefs.setString(_storageKey, jsonEncode(savedMap));
     } catch (e) {
       print('Error saving downloads to storage: $e');
     }
@@ -247,6 +256,8 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
 
     final downloadService = ref.read(downloadServiceProvider);
     final notifService = ref.read(notificationServiceProvider);
+    final bgService = ref.read(backgroundDownloadServiceProvider);
+    final bgTaskId = 'ep_${anime.id}_$episodeId';
 
     // Request permissions only when user initiates a download
     final hasPermission = await downloadService.requestDownloadPermission();
@@ -259,6 +270,14 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
     final notifId = episode.id.hashCode.abs() % 100000;
 
     try {
+      // Promote Android process to Foreground Service immediately so stream resolution + transfer stays alive
+      await bgService.registerTask(
+        id: bgTaskId,
+        title: 'Downloading ${anime.title}',
+        body: 'Episode ${episode.number} (${episode.isDub ? "Dub" : "Sub"}) - Starting...',
+        progress: 0,
+      );
+
       // Step 1: Resolve stream source and subtitle track
       VideoSource source = preselectedSource ??
           const VideoSource(
@@ -302,14 +321,17 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
       );
 
       state = state.copyWith(tasks: {...state.tasks, episodeId: task});
+      await _persistToStorage();
 
-      // Show initial notification
-      notifService.showDownloadProgress(
-        id: notifId,
-        title: 'Downloading ${anime.title}',
-        body: 'Episode ${episode.number} (${episode.isDub ? "Dub" : "Sub"}) - 0%',
-        progressPercent: 0,
-      );
+      // Show initial notification (Android foreground service already owns ongoing progress notification)
+      if (!bgService.isAndroidSupported) {
+        notifService.showDownloadProgress(
+          id: notifId,
+          title: 'Downloading ${anime.title}',
+          body: 'Episode ${episode.number} (${episode.isDub ? "Dub" : "Sub"}) - 0%',
+          progressPercent: 0,
+        );
+      }
 
       final downloadedFile = await downloadService.downloadEpisode(
         anime: anime,
@@ -330,16 +352,26 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
               },
             );
 
-            // Throttle notifications to avoid flooding Android UI
-            final now = DateTime.now();
-            if (now.difference(_lastNotifTime).inSeconds >= 2) {
-              _lastNotifTime = now;
-              notifService.showDownloadProgress(
-                id: notifId,
-                title: 'Downloading ${anime.title}',
-                body: 'Episode ${episode.number}: ${(progress * 100).toInt()}%',
-                progressPercent: (progress * 100).toInt(),
-              );
+            final pct = (progress * 100).toInt();
+            bgService.updateTask(
+              id: bgTaskId,
+              title: 'Downloading ${anime.title}',
+              body: 'Episode ${episode.number} (${episode.isDub ? "Dub" : "Sub"}) - $pct%',
+              progress: pct,
+            );
+
+            // On non-Android platforms, update local notification throttled every 2 seconds
+            if (!bgService.isAndroidSupported) {
+              final now = DateTime.now();
+              if (now.difference(_lastNotifTime).inSeconds >= 2) {
+                _lastNotifTime = now;
+                notifService.showDownloadProgress(
+                  id: notifId,
+                  title: 'Downloading ${anime.title}',
+                  body: 'Episode ${episode.number}: $pct%',
+                  progressPercent: pct,
+                );
+              }
             }
           }
         },
@@ -376,6 +408,7 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
             ),
           },
         );
+        await _persistToStorage();
       }
       notifService.cancel(notifId);
     } catch (e) {
@@ -392,6 +425,8 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
           },
         );
       }
+    } finally {
+      await bgService.unregisterTask(bgTaskId);
     }
   }
 
@@ -402,6 +437,7 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
 
     ref.read(downloadServiceProvider).pauseDownload(current.id);
     ref.read(notificationServiceProvider).cancel(episodeId.hashCode.abs() % 100000);
+    ref.read(backgroundDownloadServiceProvider).unregisterTask('ep_${current.anime.id}_$episodeId');
 
     state = state.copyWith(
       tasks: {
@@ -409,6 +445,7 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
         episodeId: current.copyWith(status: DownloadStatus.paused),
       },
     );
+    _persistToStorage();
   }
 
   /// Resumes a paused or stopped download task
@@ -429,9 +466,11 @@ class DownloadNotifier extends StateNotifier<DownloadState> {
 
     ref.read(downloadServiceProvider).cancelDownload(current.id);
     ref.read(notificationServiceProvider).cancel(episodeId.hashCode.abs() % 100000);
+    ref.read(backgroundDownloadServiceProvider).unregisterTask('ep_${current.anime.id}_$episodeId');
 
     final newTasks = Map<String, DownloadTask>.from(state.tasks)..remove(episodeId);
     state = state.copyWith(tasks: newTasks);
+    _persistToStorage();
   }
 
   /// Deletes a downloaded video file from disk

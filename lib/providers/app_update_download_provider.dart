@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:open_filex/open_filex.dart';
+import '../services/download/background_download_service.dart';
 import '../services/update/app_update_download_service.dart';
 import '../services/update/update_service.dart';
 
@@ -9,8 +10,11 @@ final appUpdateDownloadServiceProvider = Provider<AppUpdateDownloadService>((ref
 
 class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
   final AppUpdateDownloadService _service;
+  final BackgroundDownloadService _bgService;
+  static const String _bgTaskId = 'app_update_apk';
 
-  AppUpdateDownloadNotifier(this._service) : super(const AppUpdateDownloadState());
+  AppUpdateDownloadNotifier(this._service, this._bgService)
+      : super(const AppUpdateDownloadState());
 
   /// Starts in-app downloading of the compatible release APK.
   Future<void> startDownload({
@@ -36,16 +40,31 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
       errorMessage: null,
     );
 
+    await _bgService.registerTask(
+      id: _bgTaskId,
+      title: 'Downloading ani-mobile v$cleanVer',
+      body: 'Starting APK update download...',
+      progress: 0,
+    );
+
     try {
       final savedPath = await _service.downloadApk(
         downloadUrl: downloadUrl,
         fileName: fileName,
         onProgress: (received, total) {
           if (total > 0) {
+            final ratio = received / total;
+            final pct = (ratio * 100).toInt();
             state = state.copyWith(
-              progress: received / total,
+              progress: ratio,
               downloadedBytes: received,
               totalBytes: total,
+            );
+            _bgService.updateTask(
+              id: _bgTaskId,
+              title: 'Downloading ani-mobile v$cleanVer',
+              body: '$fileName • $pct%',
+              progress: pct,
             );
           }
         },
@@ -65,12 +84,15 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
           errorMessage: e.toString().replaceFirst('Exception: ', ''),
         );
       }
+    } finally {
+      await _bgService.unregisterTask(_bgTaskId);
     }
   }
 
   /// Cancels any active download
   void cancelDownload() {
     _service.cancelDownload();
+    _bgService.unregisterTask(_bgTaskId);
     state = const AppUpdateDownloadState(status: UpdateDownloadStatus.idle);
   }
 
@@ -95,5 +117,5 @@ class AppUpdateDownloadNotifier extends StateNotifier<AppUpdateDownloadState> {
 final appUpdateDownloadProvider =
     StateNotifierProvider<AppUpdateDownloadNotifier, AppUpdateDownloadState>((ref) {
   final service = ref.watch(appUpdateDownloadServiceProvider);
-  return AppUpdateDownloadNotifier(service);
+  return AppUpdateDownloadNotifier(service, BackgroundDownloadService());
 });

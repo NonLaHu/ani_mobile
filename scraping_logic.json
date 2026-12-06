@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "rules_version": "2026.12.06",
+  "updated_at": "2026-12-06T00:00:00Z",
+  "notes": "Remote scraping rules for ani-mobile. Update domains, endpoints, CSS selectors, regexes, or XOR keys here via Pull Request — apps sync automatically once per day without needing an app update.",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  "providers": {
+    "primary": {
+      "name": "Primary Provider",
+      "base_url": "https://hianime.fm",
+      "trending_query": "jujutsu kaisen",
+      "endpoints": {
+        "search": "{base_url}/search?keyword={query}",
+        "details": "{base_url}/{anime_id}",
+        "episodes": "{base_url}/api/theme/episode/list/{numeric_id}",
+        "servers": "{base_url}/api/theme/episode/servers?episodeId={episode_id}"
+      },
+      "search": {
+        "remove_selectors": [
+          "#main-sidebar"
+        ],
+        "item_selector": "div.film-detail",
+        "title_selector": "h3.film-name a",
+        "title_attr": "title",
+        "href_attr": "href",
+        "poster_selector": "div.film-poster img",
+        "poster_attrs": [
+          "data-src",
+          "src"
+        ],
+        "sub_badge_selector": ".tick-sub",
+        "dub_badge_selector": ".tick-dub",
+        "eps_badge_selector": ".tick-eps"
+      },
+      "details": {
+        "title_selectors": [
+          ".anisc-detail h2.film-name",
+          "h2.film-name"
+        ],
+        "poster_selector": ".film-poster img",
+        "poster_attrs": [
+          "data-src",
+          "src"
+        ],
+        "synopsis_selector": ".film-description .text",
+        "genres_selector": ".item-list a",
+        "japanese_title_selector": ".anisc-info .item:has(.item-head) .name"
+      },
+      "episodes": {
+        "response_html_key": "html",
+        "item_selector": "a.ep-item",
+        "number_attr": "data-number",
+        "id_attr": "data-id",
+        "title_attr": "title"
+      },
+      "stream": {
+        "response_html_key": "html",
+        "server_item_selector": ".server-item",
+        "server_type_attr": "data-type",
+        "server_name_attr": "data-server-name",
+        "preferred_server_name": "ZokoAnime",
+        "hash_attr": "data-hash",
+        "blob_regex": "window\\.__P\\s*=\\s*[\"']([^\"']*)[\"']",
+        "xor_key": "otaku-embed-v1",
+        "direct_m3u8_regex": "[\"'](https?://[^\"']+\\.m3u8[^\"']*)[\"']",
+        "src_json_keys": [
+          "src",
+          "file"
+        ],
+        "subtitles_json_key": "subtitles",
+        "subtitle_url_keys": [
+          "file",
+          "src",
+          "url"
+        ],
+        "subtitle_label_keys": [
+          "label",
+          "lang"
+        ],
+        "skip_json_key": "skip",
+        "intro_start_key": "intro_start",
+        "intro_end_key": "intro_end",
+        "not_found_markers": [
+          "We couldn't find anything to play here",
+          "Error</span><span class=\"code\">404",
+          "Not <span class=\"stroke\">found"
+        ]
+      }
+    },
+    "secondary": {
+      "name": "Secondary Provider",
+      "base_url": "https://anitaku.pe",
+      "ajax_url": "https://ajax.gogocdn.net/ajax",
+      "endpoints": {
+        "search": "{base_url}/search.html",
+        "search_query_param": "keyword",
+        "trending": "{base_url}/popular.html",
+        "category": "{base_url}/category/{anime_id}",
+        "episode_list": "{ajax_url}/load-list-episode?ep_start=0&ep_end=2000&id={movie_id}&default_ep={default_ep}&alias={alias}",
+        "episode_page": "{base_url}/{episode_id}"
+      },
+      "search": {
+        "item_selector": "ul.items li",
+        "title_selector": "p.name a",
+        "title_attr": "title",
+        "href_attr": "href",
+        "category_prefix": "/category/",
+        "poster_selector": "div.img a img",
+        "poster_attr": "src",
+        "released_selector": "p.released",
+        "released_prefix": "Released:"
+      },
+      "details": {
+        "body_selector": ".anime_info_body_bg",
+        "title_selector": "h1",
+        "poster_selector": "img",
+        "poster_attr": "src",
+        "type_selector": "p.type",
+        "plot_summary_prefix": "Plot Summary:",
+        "genre_selector": "a[href*=\"/genre/\"]"
+      },
+      "episodes": {
+        "movie_id_selector": "#movie_id",
+        "default_ep_selector": "#default_ep",
+        "alias_selector": "#alias_anime",
+        "item_selector": "#episode_related a",
+        "name_selector": ".name",
+        "name_strip_prefix": "EP"
+      },
+      "stream": {
+        "iframe_selector": "div.play-video iframe",
+        "iframe_attr": "src",
+        "m3u8_regex": "file:\\s*[\"'](https?://[^\"']+\\.m3u8[^\"']*)[\"']"
+      }
+    }
+  }
+}

@@ -31,10 +31,10 @@ Grab the latest release directly from [GitHub Releases](https://github.com/NonLa
 
 | Package / Architecture | Target Devices | Description |
 | :--- | :--- | :--- |
-| **`ani_mobile-v1.0.2.apk`** | **All Devices (Universal)** | Universal APK containing all native ABIs. Compatible with any Android 5.0+ device. |
-| **`ani_mobile-v1.0.2-arm64-v8a.apk`** | 64-bit ARM | Optimized for modern smartphones and tablets (smaller file size). |
-| **`ani_mobile-v1.0.2-armeabi-v7a.apk`** | 32-bit ARM | For legacy or budget 32-bit Android devices. |
-| **`ani_mobile-v1.0.2-x86_64.apk`** | 64-bit x86 | Best for Android emulators, ChromeOS, and x86 tablets. |
+| **`ani_mobile-v1.0.3.apk`** | **All Devices (Universal)** | Universal APK containing all native ABIs. Compatible with any Android 5.0+ device. |
+| **`ani_mobile-v1.0.3-arm64-v8a.apk`** | 64-bit ARM | Optimized for modern smartphones and tablets (smaller file size). |
+| **`ani_mobile-v1.0.3-armeabi-v7a.apk`** | 32-bit ARM | For legacy or budget 32-bit Android devices. |
+| **`ani_mobile-v1.0.3-x86_64.apk`** | 64-bit x86 | Best for Android emulators, ChromeOS, and x86 tablets. |
 
 > [!TIP]
 > **Automatic In-App Updates**: `ani-mobile` checks GitHub Releases on startup. When a new version is available, you can view release notes and download/install the update directly within the app in one tap.
@@ -134,51 +134,62 @@ Windows builds automatically link with `media_kit_libs_video` pre-compiled DLLs.
 - **Sub / Dub Catalog Switching**: Quick toggle between Japanese Subtitled and English Dubbed episode releases.
 - **Watch History & Progress Resume**: Persists playback position and completed episodes locally using `shared_preferences` with a "Continue Watching" carousel on the home screen.
 - **Modern Dark-Mode Material 3 UI**: Clean OLED-friendly obsidian & slate theme with electric violet and cyan accents tailored for late-night viewing.
+- **Dynamic Remote Scraping Rules (`scraping_logic.json`)**: Scraping domains, endpoints, CSS selectors, regexes, and deobfuscation keys are hosted in [`scraping_logic.json`](scraping_logic.json) on GitHub rather than hardcoded in the app binary. The app gracefully syncs rules once per day (with local offline caching and a manual refresh button in Settings), allowing instant provider fixes without releasing a new APK.
+- **Background-Friendly Android Downloads**: Uses a native Android `dataSync` Foreground Service (`DownloadForegroundService`) with CPU WakeLock, WiFi Lock, per-segment automatic retries, and resumable state persistence so downloads keep running reliably even when you minimize the app or lock your screen.
 - **Multi-Provider Architecture**: Modular scraper architecture supporting primary streaming providers, fallback providers, and test providers.
 
 ---
 
 ## 🏗️ Project Architecture
 
-The `lib/` directory is organized using a clean, modular structure decoupling scraping logic, state management, and UI:
+The repository decouples remote scraping configuration (`scraping_logic.json`), scraping engines, background download handling, state management, and UI:
 
 ```
-lib/
-├── main.dart                          # App entrypoint & MediaKit initialization
-├── models/
-│   ├── anime.dart                     # Anime title, synopsis, genres, and metadata
-│   ├── episode.dart                   # Episode numbers, titles, dub/sub flags
-│   ├── video_source.dart              # Stream URLs, qualities, HTTP headers, & bundles
-│   └── watch_history.dart             # Resume timestamps & playback progress
-├── services/
-│   ├── download/                      # HLS & direct video download engine
-│   └── scraper/
-│       ├── anime_scraper_service.dart # Abstract scraper interface
-│       ├── base_scraper.dart          # Dio networking, regex extraction, & HTML helpers
-│       ├── demo_scraper_service.dart  # Provider 3 test streams
-│       ├── hianime_scraper_service.dart # Primary provider engine
-│       ├── live_scraper_service.dart  # Secondary provider engine
-│       └── scraper_factory.dart       # Factory for toggling scraper engines
-├── providers/
-│   ├── scraper_provider.dart          # Scraper engine selector provider
-│   ├── search_provider.dart           # Query state, search results, & search history
-│   ├── anime_details_provider.dart    # Anime details, sub/dub toggle, & episode lists
-│   ├── player_provider.dart           # Active episode, stream sources, & fallback logic
-│   ├── download_provider.dart         # Download state, tracking, & storage persistence
-│   └── watch_history_provider.dart    # SharedPreferences watch history persistence
-├── screens/
-│   ├── home_screen.dart               # Search bar, engine switcher, continue watching, grid
-│   ├── details_screen.dart            # Hero banner, synopsis, sub/dub toggle, episode list/grid
-│   ├── player_screen.dart             # Fullscreen media_kit video player with custom controls
-│   ├── downloads_screen.dart          # Offline downloaded & downloading media manager
-│   └── settings_screen.dart           # Theme, player rendering, subtitle & storage settings
-├── widgets/
-│   ├── anime_card.dart                # Responsive anime poster card with badges
-│   ├── history_card.dart              # Continue watching card with progress indicator
-│   ├── quality_selector_sheet.dart    # Modal sheet for switching stream quality & servers
-│   └── custom_video_controls.dart     # Seeker, play/pause, +/-10s, next/prev, skip intro
-└── theme/
-    └── app_theme.dart                 # Dark & light Material 3 theme palette & styling
+ani_mobile/
+├── scraping_logic.json                # Remote scraping rules synced daily from GitHub
+├── version.json                       # Remote app release metadata for in-app updates
+├── android/.../DownloadForegroundService.kt # Native Android dataSync foreground service
+└── lib/
+    ├── main.dart                      # App entrypoint & MediaKit initialization
+    ├── models/
+    │   ├── anime.dart                 # Anime title, synopsis, genres, and metadata
+    │   ├── episode.dart               # Episode numbers, titles, dub/sub flags
+    │   ├── scraping_config.dart       # Strongly-typed model parsed from scraping_logic.json
+    │   ├── video_source.dart          # Stream URLs, qualities, HTTP headers, & bundles
+    │   └── watch_history.dart         # Resume timestamps & playback progress
+    ├── services/
+    │   ├── download/
+    │   │   ├── background_download_service.dart # Android foreground service bridge
+    │   │   └── download_service.dart  # Resumable HLS & direct video downloader with retries
+    │   └── scraper/
+    │       ├── anime_scraper_service.dart       # Abstract scraper interface
+    │       ├── base_scraper.dart      # Dio networking, regex extraction, & HTML helpers
+    │       ├── scraping_rules_service.dart      # Daily graceful GitHub sync + local cache
+    │       ├── hianime_scraper_service.dart     # Primary provider engine (JSON-driven)
+    │       ├── live_scraper_service.dart        # Secondary provider engine (JSON-driven)
+    │       ├── demo_scraper_service.dart        # Provider 3 test streams
+    │       └── scraper_factory.dart   # Factory for toggling scraper engines
+    ├── providers/
+    │   ├── scraping_rules_provider.dart # Reactive remote rules sync state
+    │   ├── scraper_provider.dart      # Scraper engine selector provider
+    │   ├── search_provider.dart       # Query state, search results, & search history
+    │   ├── anime_details_provider.dart # Anime details, sub/dub toggle, & episode lists
+    │   ├── player_provider.dart       # Active episode, stream sources, & fallback logic
+    │   ├── download_provider.dart     # Download state, background service sync, & persistence
+    │   └── watch_history_provider.dart # SharedPreferences watch history persistence
+    ├── screens/
+    │   ├── home_screen.dart           # Search bar, engine switcher, continue watching, grid
+    │   ├── details_screen.dart        # Hero banner, synopsis, sub/dub toggle, episode list/grid
+    │   ├── player_screen.dart         # Fullscreen media_kit video player with custom controls
+    │   ├── downloads_screen.dart      # Offline downloaded, resumable & active media manager
+    │   └── settings_screen.dart       # Theme, rendering, remote rules sync & update controls
+    ├── widgets/
+    │   ├── anime_card.dart            # Responsive anime poster card with badges
+    │   ├── history_card.dart          # Continue watching card with progress indicator
+    │   ├── quality_selector_sheet.dart # Modal sheet for switching stream quality & servers
+    │   └── custom_video_controls.dart # Seeker, play/pause, +/-10s, next/prev, skip intro
+    └── theme/
+        └── app_theme.dart             # Dark & light Material 3 theme palette & styling
 ```
 
 ---
@@ -224,62 +235,32 @@ _player.open(media, play: true);
 
 ---
 
-## 🔌 How to Plug in Custom Scraping Endpoints & Parsing Rules
+## 🔄 Dynamic Remote Scraping Rules & Contributing
 
-To add a new anime provider (e.g. a custom API or web scraper):
+Scraping domains, API endpoints, CSS selectors, regexes, and deobfuscation keys are **not hardcoded** in the Flutter application binary. Instead, `ani-mobile` fetches [`scraping_logic.json`](scraping_logic.json) directly from GitHub:
 
-1. **Implement `AnimeScraperService`**:
-   Create a new class in `lib/services/scraper/my_custom_scraper.dart`:
-   ```dart
-   import 'package:ani_mobile/services/scraper/anime_scraper_service.dart';
-   import 'package:ani_mobile/services/scraper/base_scraper.dart';
-   import 'package:ani_mobile/models/anime.dart';
-   import 'package:ani_mobile/models/episode.dart';
-   import 'package:ani_mobile/models/video_source.dart';
+- **Graceful Daily Sync**: On startup, the app checks if 24 hours have passed since the last sync and quietly refreshes `scraping_logic.json` (with automatic jsDelivr CDN fallback). If GitHub is unreachable, it seamlessly continues using its locally cached rules.
+- **Instant Manual Refresh**: Users can tap **Settings → Remote Scraping Rules → Refresh** at any time to pull freshly merged fixes immediately.
+- **No App Update Required for Scraper Fixes**: When an upstream provider rotates its domain, changes an HTML selector, or updates an embed regex/XOR key, updating [`scraping_logic.json`](scraping_logic.json) fixes every installed app automatically!
 
-   class MyCustomScraper extends BaseScraper implements AnimeScraperService {
-     @override
-     String get name => 'MyCustomAnime';
+### 🤝 Contributing Scraping Rule Fixes
 
-     static const String baseUrl = 'https://my-anime-provider.to';
+Want to fix a broken provider or update selectors? You don't even need Flutter installed to contribute a scraping fix:
 
-     @override
-     Future<List<Anime>> searchAnime(String query) async {
-       // 1. Fetch HTML or JSON
-       final doc = await fetchHtml('$baseUrl/search?q=$query');
+1. Fork this repository and open [`scraping_logic.json`](scraping_logic.json).
+2. Update the affected fields (`base_url`, `endpoints`, CSS selectors, `blob_regex`, `xor_key`, or `not_found_markers`) and bump `rules_version` / `updated_at`.
+3. Validate that the JSON is well-formed (and optionally run `flutter test` locally).
+4. Open a **Pull Request** describing what broke and how you verified the updated rule.
 
-       // 2. Extract anime elements with CSS selectors
-       final results = <Anime>[];
-       for (final el in doc.querySelectorAll('.anime-card')) {
-         final title = el.querySelector('.title')?.text.trim() ?? '';
-         final id = el.attributes['data-id'] ?? '';
-         final cover = el.querySelector('img')?.attributes['src'] ?? '';
-         results.add(Anime(id: id, title: title, coverImage: cover, synopsis: ''));
-       }
-       return results;
-     }
-
-     @override
-     Future<List<Episode>> getEpisodes(String animeId, {bool dub = false}) async {
-       // Return list of episodes
-     }
-
-     @override
-     Future<StreamBundle> getStreamSources(String episodeId) async {
-       // 1. Extract player iframe or direct m3u8
-       // 2. Return StreamBundle with required HTTP Referer & User-Agent
-     }
-   }
-   ```
-
-2. **Register with `ScraperFactory`**:
-   Add your scraper to `lib/services/scraper/scraper_factory.dart` and the engine selector popup on `HomeScreen`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full `scraping_logic.json` schema reference and code contribution guidelines.
 
 ---
 
 ## 💡 Troubleshooting & Playback Tips
 
+- **Provider Not Loading / Broken Search**: Go to **Settings → Remote Scraping Rules → Refresh** to pull the latest [`scraping_logic.json`](scraping_logic.json) from GitHub without waiting for the daily sync.
 - **False-Positive "Not Aired Yet" / Stream Unavailable**: If an episode appears unavailable even though it has aired, the third-party embed host may be geo-restricted or blocked by your ISP/network. Enabling a VPN or switching server regions resolves most host blockades.
+- **Background Downloads on Android**: `ani-mobile` runs an active `dataSync` Foreground Service with WakeLock & WiFi Lock while downloading. If your device vendor (e.g., Xiaomi/MIUI, Samsung, OnePlus) still kills background tasks aggressively, set **Battery** to **Unrestricted** for `ani-mobile` in Android App Info.
 - **Hardware Acceleration**: On Linux systems or devices with specific GPU driver limitations, software rendering can be toggled in `Settings > Video Player Rendering`.
 
 ---

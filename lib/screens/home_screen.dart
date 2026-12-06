@@ -8,6 +8,7 @@ import '../providers/download_provider.dart';
 import '../providers/favorites_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/scraper_provider.dart';
+import '../providers/scraping_rules_provider.dart';
 import '../providers/search_provider.dart';
 import '../providers/update_provider.dart';
 import '../providers/watch_history_provider.dart';
@@ -39,6 +40,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Gracefully sync remote scraping_logic.json from GitHub once per day
+      ref.read(scrapingRulesProvider.notifier).syncIfDue().then((result) {
+        if (mounted && result.updatedFromRemote) {
+          ref.invalidate(trendingAnimeProvider);
+          ref.invalidate(searchResultsProvider);
+        }
+      });
       UpdateController.checkStartupUpdateSilently(context, ref);
     });
   }
